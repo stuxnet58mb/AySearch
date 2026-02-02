@@ -90,6 +90,20 @@ Le fichier [render.yaml](render.yaml) est prêt pour déployer le hub FastAPI.
 
 Après déploiement, le lien public Render sera automatiquement utilisé pour `Buy!` via `PUBLIC_BASE_URL`.
 
+### 6.5) Synchroniser les articles vers Render (évite le "Not Found")
+Le bot doit pousser les articles au hub Render pour que `/id/choose` existe.
+
+Dans `.env` (sur ta machine qui tourne le bot):
+```
+HUB_API_URL=https://aysearch-buy-hub.onrender.com
+HUB_API_TOKEN=change-me
+```
+
+Dans Render (dashboard → Environment):
+```
+HUB_API_TOKEN=change-me
+```
+
 > Note: Render héberge uniquement le hub web. Le script Telegram reste sur ta machine (ou un VPS).
 
 ### 6.3) Génération de liens agents (optionnel)
@@ -100,3 +114,4 @@ Si un lien Weidian est détecté, le hub essaie de générer des liens type `cnf
 - Ce script utilise **votre compte Telegram** (pas un bot), donc il peut lire vos canaux si vous y êtes membre.
 - Respectez les CGU Telegram et la confidentialité des canaux.
 - Ajustez `KEYWORDS`, `PRICE_REGEX`, `SUPPLIER_LINK_REGEX` dans filter_and_send.py selon vos messages.
+# AySearch2
