@@ -1,16 +1,10 @@
 services:
-  - type: web
-    name: aysearch-buy-hub
+  - type: worker
+    name: aysearch-worker
     env: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn webapp.app:app --host 0.0.0.0 --port $PORT
+    startCommand: python stream_and_send.py
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.7
-      - key: PUBLIC_BASE_URL
-        value: $RENDER_EXTERNAL_URL
-      - key: LANDING_BASE_URL
-        value: $RENDER_EXTERNAL_URL
-      - key: TRACKING_DB_FILE
-        value: /tmp/sent_items.db

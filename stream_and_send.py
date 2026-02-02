@@ -64,6 +64,8 @@ CYCLE_SLEEP_SECONDS = float(os.getenv("CYCLE_SLEEP_SECONDS", "30"))
 MIN_KEYWORDS_HIT = int(os.getenv("MIN_KEYWORDS_HIT", "2"))
 REQUIRE_NUMBER = os.getenv("REQUIRE_NUMBER", "false").lower() in {"1", "true", "yes"}
 REQUIRE_URL = os.getenv("REQUIRE_URL", "false").lower() in {"1", "true", "yes"}
+BLACKLIST_CHATS = [c.strip() for c in os.getenv("BLACKLIST_CHATS", "").split(",") if c.strip()]
+WHITELIST_CHATS = [c.strip() for c in os.getenv("WHITELIST_CHATS", "").split(",") if c.strip()]
 VISION_ENABLED = os.getenv("VISION_ENABLED", "false").lower() in {"1", "true", "yes"}
 VISION_APPEND_TO_CAPTION = os.getenv("VISION_APPEND_TO_CAPTION", "true").lower() in {"1", "true", "yes"}
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() in {"1", "true", "yes"}
@@ -71,7 +73,9 @@ SEND_DELAY_SECONDS = float(os.getenv("SEND_DELAY_SECONDS", "1.0"))
 FAST_MODE = os.getenv("FAST_MODE", "false").lower() in {"1", "true", "yes"}
 VALID_PER_CHAT = int(os.getenv("VALID_PER_CHAT", "50"))
 DUPLICATE_WINDOW_DAYS = int(os.getenv("DUPLICATE_WINDOW_DAYS", "7"))
-FORCE_BUY_LINK = os.getenv("FORCE_BUY_LINK", "true").lower() in {"1", "true", "yes"}
+FORCE_BUY_LINK = os.getenv("FORCE_BUY_LINK", "false").lower() in {"1", "true", "yes"}
+HUB_API_URL = os.getenv("HUB_API_URL", "").strip() or os.getenv("PUBLIC_BASE_URL", "").strip()
+HUB_API_TOKEN = os.getenv("HUB_API_TOKEN", "").strip()
 
 KEYWORDS = [
     "link",
@@ -90,6 +94,7 @@ KEYWORDS = [
 ]
 
 URL_REGEX = re.compile(r"https?://[^\s)]+", re.IGNORECASE)
+TME_REGEX = re.compile(r"https?://(?:t\.me|telegram\.me)/", re.IGNORECASE)
 SUPPLIER_NAME_REGEX = re.compile(r"\b([A-Za-z0-9]+Buy)\b", re.IGNORECASE)
 PRICE_REGEX = re.compile(r"(?:price|prix)\s*[:：]?\s*([$€]?)\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 NUMBER_REGEX = re.compile(r"\b\d+(?:[.,]\d+)?\b")
@@ -147,6 +152,14 @@ def dialog_identifiers(dialog) -> set[str]:
         identifiers.add(f"@{username}")
     identifiers.add(str(dialog.id))
     return identifiers
+
+
+def is_target_dialog(dialog) -> bool:
+    target = (TG_TARGET_CHAT or "").strip()
+    if not target:
+        return False
+    identifiers = {item.lower() for item in dialog_identifiers(dialog)}
+    return target.lower() in identifiers
 
 
 def is_pinned_dialog(dialog) -> bool:
@@ -266,16 +279,16 @@ def extract_all_urls(text: str, entities: Optional[list]) -> list[str]:
         for ent in entities:
             if isinstance(ent, MessageEntityTextUrl) and ent.url:
                 normalized = normalize_url(ent.url)
-                if normalized:
+                if normalized and not TME_REGEX.search(normalized):
                     urls.append(normalized)
             elif isinstance(ent, MessageEntityUrl):
                 url_text = (text or "")[ent.offset : ent.offset + ent.length]
                 normalized = normalize_url(url_text)
-                if normalized:
+                if normalized and not TME_REGEX.search(normalized):
                     urls.append(normalized)
     for url in URL_REGEX.findall(text or ""):
         normalized = normalize_url(url)
-        if normalized:
+        if normalized and not TME_REGEX.search(normalized):
             urls.append(normalized)
     seen = set()
     unique = []
@@ -285,6 +298,47 @@ def extract_all_urls(text: str, entities: Optional[list]) -> list[str]:
         seen.add(url)
         unique.append(url)
     return unique
+
+
+def is_blacklisted_dialog(dialog) -> bool:
+    if not BLACKLIST_CHATS:
+        return False
+    identifiers = dialog_identifiers(dialog)
+    return any(block in identifiers for block in BLACKLIST_CHATS)
+
+
+def is_whitelisted_dialog(dialog) -> bool:
+    if not WHITELIST_CHATS:
+        return False
+    identifiers = dialog_identifiers(dialog)
+    return any(allow in identifiers for allow in WHITELIST_CHATS)
+
+
+def pretty_link_label(url: str) -> str:
+    domain = urlparse(url).netloc.replace("www.", "")
+    mapping = {
+        "weidian.com": "Weidian",
+        "loongbuy.com": "LoongBuy",
+        "cnfans.com": "CNFans",
+        "acbuy.com": "AcBuy",
+        "kakobuy.com": "KakoBuy",
+        "oopbuy.com": "OopBuy",
+        "mulebuy.com": "MuleBuy",
+        "hipobuy.com": "HipoBuy",
+        "allchinabuy.com": "AllChinaBuy",
+        "joyagoo.com": "Joyagoo",
+        "sugargoo.com": "Sugargoo",
+        "usfans.com": "USFans",
+        "superbuy.com": "SuperBuy",
+        "cssbuy.com": "CSSBuy",
+        "lovegobuy.com": "LoveGoBuy",
+        "ootdbuy.com": "OOTDBuy",
+        "eastmallbuy.com": "EastMallBuy",
+        "litbuy.com": "LitBuy",
+        "orientdig.com": "OrientDig",
+        "vigorbuy.com": "VigorBuy",
+    }
+    return f"🔗{mapping.get(domain, domain)}"
 
 
 def extract_supplier(text: str, entities: Optional[list]) -> tuple[Optional[str], Optional[str]]:
@@ -381,6 +435,30 @@ def build_telegram_message_url(dialog, message_id: int) -> Optional[str]:
     return None
 
 
+def push_article_to_hub(article: ArticleRecord) -> None:
+    if not HUB_API_URL:
+        return
+    url = HUB_API_URL.rstrip("/") + "/api/articles/upsert"
+    headers = {}
+    if HUB_API_TOKEN:
+        headers["X-Api-Token"] = HUB_API_TOKEN
+    payload = {
+        "article_id": article.article_id,
+        "source": article.source,
+        "title": article.title,
+        "price": article.price,
+        "urls": article.urls,
+        "image_paths": article.image_paths or [],
+        "chat_id": article.chat_id,
+        "message_id": article.message_id,
+        "telegram_url": article.telegram_url,
+    }
+    try:
+        requests.post(url, json=payload, headers=headers, timeout=10, verify=certifi.where())
+    except Exception:
+        pass
+
+
 def init_sent_db() -> sqlite3.Connection:
     SENT_DB_FILE.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(SENT_DB_FILE)
@@ -459,40 +537,15 @@ def build_caption(
             if line:
                 lines.append(html.escape(line))
 
-    if landing_url:
-        safe_url = html.escape(landing_url, quote=True)
-        lines.append("")
-        lines.append(f"Buy!: <a href=\"{safe_url}\">Buy!</a>")
-        if telegram_url:
-            safe_tg = html.escape(telegram_url, quote=True)
-            lines.append("")
-            lines.append(f"Telegram Source = {safe_tg}")
-        caption = "\n".join(lines)
-        if len(caption) > max_len:
-            caption = caption[:max_len] + "…"
-        return caption
-
-    if FORCE_BUY_LINK:
-        lines.append("")
-        lines.append("Buy!")
-        if telegram_url:
-            safe_tg = html.escape(telegram_url, quote=True)
-            lines.append("")
-            lines.append(f"Telegram Source = {safe_tg}")
-        caption = "\n".join(lines)
-        if len(caption) > max_len:
-            caption = caption[:max_len] + "…"
-        return caption
-
     if telegram_url:
         safe_tg = html.escape(telegram_url, quote=True)
         lines.append(f"Telegram Source = {safe_tg}")
 
     if all_urls:
-        lines.append("Links:")
+        lines.append("")
+        lines.append("Liens:")
         for url in all_urls:
-            label = urlparse(url).netloc.replace("www.", "") or "Lien"
-            safe_label = html.escape(label)
+            safe_label = html.escape(pretty_link_label(url))
             safe_url = html.escape(url, quote=True)
             candidate = lines + [f"• <a href=\"{safe_url}\">{safe_label}</a>"]
             if len("\n".join(candidate)) > max_len:
@@ -719,8 +772,14 @@ async def stream_and_send():
                 continue
 
             chat_name = dialog.name or "unknown"
+            if is_blacklisted_dialog(dialog):
+                continue
+            if is_target_dialog(dialog):
+                continue
             if not should_process(chat_name):
                 continue
+
+            is_whitelisted = is_whitelisted_dialog(dialog)
 
             preferred = is_preferred_dialog(dialog)
             if not preferred and PREFERRED_CHATS and non_preferred_sent >= MAX_NON_PREFERRED_TOTAL:
@@ -765,7 +824,7 @@ async def stream_and_send():
                     continue
 
                 is_pinned = is_pinned_dialog(dialog)
-                if not (preferred and PREFERRED_RELAX_FILTER):
+                if not (preferred and PREFERRED_RELAX_FILTER) and not is_whitelisted:
                     if not should_send(text, msg.entities, has_media, is_pinned):
                         log_rejection(chat_name, dialog.id, msg.id, "rule_filter")
                         if MAX_TOTAL_MESSAGES and processed >= MAX_TOTAL_MESSAGES:
@@ -797,7 +856,7 @@ async def stream_and_send():
                 if chat_name:
                     extra_lines.append(f"🌐: {chat_name}")
                 vision_summary = ""
-                if VISION_ENABLED and analyze_images and media_files:
+                if not is_whitelisted and VISION_ENABLED and analyze_images and media_files:
                     vision = analyze_images(media_files)
                     vision_labels = ", ".join(vision.get("labels", []))
                     vision_ocr = vision.get("ocr", "")
@@ -815,7 +874,7 @@ async def stream_and_send():
                 supplier_label, supplier_url = extract_supplier(text, msg.entities)
                 all_urls = extract_all_urls(text, msg.entities)
 
-                if use_ai_filter and model and vectorizer:
+                if use_ai_filter and model and vectorizer and not is_whitelisted:
                     model_text = build_text_for_model(text, all_urls, vision_summary)
                     score = float(model.predict_proba(vectorizer.transform([model_text]))[0][1])
                     if SHOW_AI_SCORE:
@@ -827,20 +886,19 @@ async def stream_and_send():
                 item_hash = compute_item_hash(title, price, all_urls)
                 landing_url = build_landing_url(item_hash)
                 if landing_url:
-                    upsert_article(
-                        conn,
-                        ArticleRecord(
-                            article_id=item_hash,
-                            source=chat_name or "unknown",
-                            title=title,
-                            price=price,
-                            urls=all_urls,
-                            image_paths=media_files,
-                            chat_id=str(dialog.id),
-                            message_id=str(msg.id),
-                            telegram_url=telegram_url,
-                        ),
+                    article = ArticleRecord(
+                        article_id=item_hash,
+                        source=chat_name or "unknown",
+                        title=title,
+                        price=price,
+                        urls=all_urls,
+                        image_paths=media_files,
+                        chat_id=str(dialog.id),
+                        message_id=str(msg.id),
+                        telegram_url=telegram_url,
                     )
+                    upsert_article(conn, article)
+                    push_article_to_hub(article)
                 item_type = detect_item_type(text)
                 if should_skip_due_to_dup(conn, item_hash):
                     log_rejection(chat_name, dialog.id, msg.id, "dup_window")

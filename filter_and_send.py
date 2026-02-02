@@ -35,11 +35,14 @@ KEYWORDS = [
 
 SUPPLIER_LINK_REGEX = re.compile(r"\b([A-Za-z0-9]+Buy)\b", re.IGNORECASE)
 URL_REGEX = re.compile(r"https?://[^\s)]+", re.IGNORECASE)
+TME_REGEX = re.compile(r"https?://(?:t\.me|telegram\.me)/", re.IGNORECASE)
 PRICE_REGEX = re.compile(r"(?:price|prix)\s*[:：]?\s*([$€]?)\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 
 MIN_KEYWORDS_HIT = int(os.getenv("MIN_KEYWORDS_HIT", "2"))
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() in {"1", "true", "yes"}
-FORCE_BUY_LINK = os.getenv("FORCE_BUY_LINK", "true").lower() in {"1", "true", "yes"}
+FORCE_BUY_LINK = os.getenv("FORCE_BUY_LINK", "false").lower() in {"1", "true", "yes"}
+HUB_API_URL = os.getenv("HUB_API_URL", "").strip() or os.getenv("PUBLIC_BASE_URL", "").strip()
+HUB_API_TOKEN = os.getenv("HUB_API_TOKEN", "").strip()
 
 
 def keyword_score(text: str) -> int:
@@ -123,6 +126,7 @@ def build_caption(
     price: Optional[str],
     supplier_label: Optional[str],
     supplier_url: Optional[str],
+    all_urls: list[str],
     source: Optional[str] = None,
     landing_url: Optional[str] = None,
     telegram_url: Optional[str] = None,
@@ -135,39 +139,26 @@ def build_caption(
     if source:
         lines.append(f"🌐: {html.escape(source)}")
 
-    if landing_url:
-        safe_url = html.escape(landing_url, quote=True)
-        lines.append("")
-        lines.append(f"Buy!: <a href=\"{safe_url}\">Buy!</a>")
-        if telegram_url:
-            safe_tg = html.escape(telegram_url, quote=True)
-            lines.append("")
-            lines.append(f"Telegram Source = {safe_tg}")
-        caption = "\n".join(lines)
-        if len(caption) > max_len:
-            caption = caption[:max_len] + "…"
-        return caption
-
-    if FORCE_BUY_LINK:
-        lines.append("")
-        lines.append("Buy!")
-        if telegram_url:
-            safe_tg = html.escape(telegram_url, quote=True)
-            lines.append("")
-            lines.append(f"Telegram Source = {safe_tg}")
-        caption = "\n".join(lines)
-        if len(caption) > max_len:
-            caption = caption[:max_len] + "…"
-        return caption
-
     if telegram_url:
         safe_tg = html.escape(telegram_url, quote=True)
         lines.append(f"Telegram Source = {safe_tg}")
 
-    if supplier_url:
-        safe_label = html.escape(supplier_label or "Lien")
+    if all_urls:
+        lines.append("")
+        lines.append("Liens:")
+        for url in all_urls:
+            safe_label = html.escape(pretty_link_label(url))
+            safe_url = html.escape(url, quote=True)
+            candidate = lines + [f"• <a href=\"{safe_url}\">{safe_label}</a>"]
+            if len("\n".join(candidate)) > max_len:
+                break
+            lines = candidate
+    elif supplier_url:
+        safe_label = html.escape(pretty_link_label(supplier_url))
         safe_url = html.escape(supplier_url, quote=True)
-        lines.append(f"Lien: <a href=\"{safe_url}\">{safe_label}</a>")
+        lines.append("")
+        lines.append("Liens:")
+        lines.append(f"• <a href=\"{safe_url}\">{safe_label}</a>")
     elif supplier_label:
         lines.append(f"Lien: {html.escape(supplier_label)}")
 
@@ -181,7 +172,7 @@ def extract_supplier(text: str) -> tuple[Optional[str], Optional[str]]:
     urls = URL_REGEX.findall(text or "")
     for url in urls:
         normalized = normalize_url(url)
-        if normalized:
+        if normalized and not TME_REGEX.search(normalized):
             label = urlparse(normalized).netloc.replace("www.", "")
             return label, normalized
 
@@ -189,6 +180,33 @@ def extract_supplier(text: str) -> tuple[Optional[str], Optional[str]]:
     if not m:
         return None, None
     return m.group(1), None
+
+
+def pretty_link_label(url: str) -> str:
+    domain = urlparse(url).netloc.replace("www.", "")
+    mapping = {
+        "weidian.com": "Weidian",
+        "loongbuy.com": "LoongBuy",
+        "cnfans.com": "CNFans",
+        "acbuy.com": "AcBuy",
+        "kakobuy.com": "KakoBuy",
+        "oopbuy.com": "OopBuy",
+        "mulebuy.com": "MuleBuy",
+        "hipobuy.com": "HipoBuy",
+        "allchinabuy.com": "AllChinaBuy",
+        "joyagoo.com": "Joyagoo",
+        "sugargoo.com": "Sugargoo",
+        "usfans.com": "USFans",
+        "superbuy.com": "SuperBuy",
+        "cssbuy.com": "CSSBuy",
+        "lovegobuy.com": "LoveGoBuy",
+        "ootdbuy.com": "OOTDBuy",
+        "eastmallbuy.com": "EastMallBuy",
+        "litbuy.com": "LitBuy",
+        "orientdig.com": "OrientDig",
+        "vigorbuy.com": "VigorBuy",
+    }
+    return f"🔗{mapping.get(domain, domain)}"
 
 
 def should_send(item: dict) -> bool:
@@ -206,6 +224,7 @@ def send_telegram_post(
     price: Optional[str],
     supplier_label: Optional[str],
     supplier_url: Optional[str],
+    all_urls: list[str],
     image_path: Optional[str],
     source: Optional[str] = None,
     landing_url: Optional[str] = None,
@@ -223,10 +242,35 @@ def send_telegram_post(
         price,
         supplier_label,
         supplier_url,
+        all_urls,
         source=source,
         landing_url=landing_url,
         telegram_url=telegram_url,
     )
+
+
+def push_article_to_hub(article: ArticleRecord) -> None:
+    if not HUB_API_URL:
+        return
+    url = HUB_API_URL.rstrip("/") + "/api/articles/upsert"
+    headers = {}
+    if HUB_API_TOKEN:
+        headers["X-Api-Token"] = HUB_API_TOKEN
+    payload = {
+        "article_id": article.article_id,
+        "source": article.source,
+        "title": article.title,
+        "price": article.price,
+        "urls": article.urls,
+        "image_paths": article.image_paths or [],
+        "chat_id": article.chat_id,
+        "message_id": article.message_id,
+        "telegram_url": article.telegram_url,
+    }
+    try:
+        requests.post(url, json=payload, headers=headers, timeout=10)
+    except Exception:
+        pass
 
 
 def extract_all_urls(text: str) -> list[str]:
@@ -331,26 +375,26 @@ def main():
 
         landing_url = build_landing_url(article_id)
         if landing_url:
-            upsert_article(
-                tracking_conn,
-                ArticleRecord(
-                    article_id=article_id,
-                    source=source,
-                    title=title,
-                    price=price,
-                    urls=all_urls,
-                    image_paths=media_files,
-                    chat_id=str(chat_id) if chat_id is not None else None,
-                    message_id=str(message_id) if message_id is not None else None,
-                    telegram_url=telegram_url,
-                ),
+            article = ArticleRecord(
+                article_id=article_id,
+                source=source,
+                title=title,
+                price=price,
+                urls=all_urls,
+                image_paths=media_files,
+                chat_id=str(chat_id) if chat_id is not None else None,
+                message_id=str(message_id) if message_id is not None else None,
+                telegram_url=telegram_url,
             )
+            upsert_article(tracking_conn, article)
+            push_article_to_hub(article)
 
         send_telegram_post(
             title,
             price,
             supplier_label,
             supplier_url,
+            all_urls,
             image_path,
             source=source,
             landing_url=landing_url,

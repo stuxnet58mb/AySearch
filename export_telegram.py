@@ -12,6 +12,7 @@ from telethon.tl.types import Channel, Chat
 API_ID = int(os.getenv("TG_API_ID", "0"))
 API_HASH = os.getenv("TG_API_HASH", "")
 SESSION_NAME = os.getenv("TG_SESSION", "telegram_export")
+TG_TARGET_CHAT = os.getenv("TG_TARGET_CHAT", "").strip()
 
 OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", "data"))
 OUTPUT_FILE = OUTPUT_DIR / "telegram_export.json"
@@ -28,6 +29,25 @@ def safe_name(name: str) -> str:
     name = name.strip() or "unknown"
     name = re.sub(r"[^a-zA-Z0-9._-]+", "_", name)
     return name[:80]
+
+
+def dialog_identifiers(dialog) -> set[str]:
+    identifiers = set()
+    if dialog.name:
+        identifiers.add(dialog.name)
+    username = getattr(dialog.entity, "username", None)
+    if username:
+        identifiers.add(username)
+        identifiers.add(f"@{username}")
+    identifiers.add(str(dialog.id))
+    return identifiers
+
+
+def is_target_dialog(dialog) -> bool:
+    if not TG_TARGET_CHAT:
+        return False
+    identifiers = {item.lower() for item in dialog_identifiers(dialog)}
+    return TG_TARGET_CHAT.lower() in identifiers
 
 
 def should_process(chat_name: str) -> bool:
@@ -64,6 +84,8 @@ async def export_messages():
                 continue
 
             chat_name = dialog.name or "unknown"
+            if is_target_dialog(dialog):
+                continue
             if not should_process(chat_name):
                 continue
 

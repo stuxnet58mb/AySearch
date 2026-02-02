@@ -46,6 +46,9 @@ BOT_ADMIN_IDS = [
 ]
 POLL_TIMEOUT = int(os.getenv("BOT_POLL_TIMEOUT", "30"))
 SCRIPT_FILE = ROOT_DIR / "stream_and_send.py"
+BLACKLIST_COMMAND = os.getenv("BOT_BLACKLIST_COMMAND", "/blacklist")
+BLACKLIST_SHORT_COMMAND = os.getenv("BOT_BLACKLIST_SHORT_COMMAND", "/bl")
+WHITELIST_COMMAND = os.getenv("BOT_WHITELIST_COMMAND", "/whitelist")
 
 process: Optional[subprocess.Popen] = None
 
@@ -79,11 +82,97 @@ def api_url(method: str) -> str:
     return f"https://api.telegram.org/bot{TG_BOT_TOKEN}/{method}"
 
 
+def send_message(chat_id: int, text: str) -> None:
+    try:
+        requests.post(api_url("sendMessage"), data={"chat_id": chat_id, "text": text}, timeout=15)
+    except Exception:
+        pass
+
+
 def is_command_message(msg: dict) -> bool:
     text = (msg.get("text") or "").strip()
     if not text:
         return False
-    return text.split()[0].lower() == BOT_COMMAND.lower()
+    command = text.split()[0].lower()
+    return command in {BOT_COMMAND.lower(), BLACKLIST_COMMAND.lower(), BLACKLIST_SHORT_COMMAND.lower(), WHITELIST_COMMAND.lower()}
+
+
+def parse_target_from_command(msg: dict) -> Optional[str]:
+    text = (msg.get("text") or "").strip()
+    parts = text.split()
+    if len(parts) < 2:
+        return None
+    target = parts[1].strip()
+    if target.lower().startswith("https://t.me/") or target.lower().startswith("http://t.me/"):
+        target = target.split("/", 3)[-1]
+    if target.lower().startswith("https://telegram.me/") or target.lower().startswith("http://telegram.me/"):
+        target = target.split("/", 3)[-1]
+    if target and not target.startswith("@"): 
+        if not target.lstrip("-").isdigit():
+            target = f"@{target}"
+    return target
+
+
+def read_env_lines(env_file: Path) -> list[str]:
+    if not env_file.exists():
+        return []
+    return env_file.read_text(encoding="utf-8").splitlines()
+
+
+def write_env_lines(env_file: Path, lines: list[str]) -> None:
+    env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def update_env_list_key(env_file: Path, key: str, target: str, remove: bool = False) -> None:
+    lines = read_env_lines(env_file)
+    found = False
+    updated_lines = []
+    for line in lines:
+        if not line.strip() or line.strip().startswith("#") or "=" not in line:
+            updated_lines.append(line)
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() != key:
+            updated_lines.append(line)
+            continue
+        found = True
+        items = [x.strip() for x in value.split(",") if x.strip()]
+        if remove:
+            items = [x for x in items if x.lower() != target.lower()]
+        else:
+            if not any(x.lower() == target.lower() for x in items):
+                items.append(target)
+        updated_lines.append(f"{key}={','.join(items)}")
+    if not found:
+        updated_lines.append(f"{key}={'' if remove else target}")
+    write_env_lines(env_file, updated_lines)
+
+
+def handle_list_command(msg: dict) -> None:
+    env_file = resolve_env_file()
+    text = (msg.get("text") or "").strip()
+    command = text.split()[0].lower()
+    target = parse_target_from_command(msg)
+    if not target:
+        chat_id = msg.get("chat", {}).get("id")
+        if chat_id:
+            send_message(chat_id, "Utilise: /blacklist @canal ou /whitelist @canal")
+        return
+
+    if command in {BLACKLIST_COMMAND.lower(), BLACKLIST_SHORT_COMMAND.lower()}:
+        update_env_list_key(env_file, "BLACKLIST_CHATS", target, remove=False)
+        update_env_list_key(env_file, "WHITELIST_CHATS", target, remove=True)
+        log_line(f"blacklisted {target}")
+        chat_id = msg.get("chat", {}).get("id")
+        if chat_id:
+            send_message(chat_id, f"G mit {target} en bl")
+    elif command == WHITELIST_COMMAND.lower():
+        update_env_list_key(env_file, "WHITELIST_CHATS", target, remove=False)
+        update_env_list_key(env_file, "BLACKLIST_CHATS", target, remove=True)
+        log_line(f"whitelisted {target}")
+        chat_id = msg.get("chat", {}).get("id")
+        if chat_id:
+            send_message(chat_id, f"G mit {target} en wl")
 
 
 def chat_matches(msg: dict) -> bool:
@@ -184,7 +273,8 @@ def poll_updates():
                 continue
             if not is_command_message(msg):
                 continue
-            if not chat_matches(msg):
+            command = (msg.get("text") or "").split()[0].lower()
+            if command == BOT_COMMAND.lower() and not chat_matches(msg):
                 log_line("/run ignored: chat mismatch")
                 continue
             if not is_admin(msg):
@@ -192,9 +282,12 @@ def poll_updates():
                 log_line("/run ignored: not admin")
                 continue
 
-            delete_message(msg)
-            log_line("/run received: starting script")
-            start_stream()
+            if command == BOT_COMMAND.lower():
+                delete_message(msg)
+                log_line("/run received: starting script")
+                start_stream()
+            else:
+                handle_list_command(msg)
 
         time.sleep(0.2)
 
