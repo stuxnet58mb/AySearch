@@ -1,0 +1,14 @@
+.env
+telegram_export.session
+data/telegram_export.json
+data/media/
+data/labels.jsonl
+data/model.joblib
+data/vectorizer.joblib
+data/predicted_positive.json
+data/sent_items.db
+__pycache__/
+.venv/
+build/
+dist/
+*.spec
